@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -29,37 +28,39 @@ func checkPasswordHash(password, hash string) bool {
 }
 
 // =========================================================================
-// 1. 💯 核心大重构：【用户注�?+ 赛道重组】全原子两阶段提交服务层实现
+// 1. 💯 核心大重构：【用户注册 + 赛道重组】全原子两阶段提交服务层实现
 // =========================================================================
-func RegisterWithTracksService(name, clazz, stuId, password, deviceId string, trackIDs []int, isAdminReg bool, backdoor string) (map[string]interface{}, error) {
-	var targetUserType int = 0      // 默认 0 = 普通学�?	var targetAccountStatus int = 0 // 默认 0 = 正式学籍放行
+//
+// [FIX-03] 已彻底移除公开注册接口的管理员提权后门。
+// 历史实现在 isAdminReg 为真且 backdoor 命中硬编码密钥（或 deviceId 前缀命中）
+// 时，把新注册账号的 user_type 直接置为 2（管理员）。
+// 由于注册接口是未认证公开接口，该路径等价于「任何人可自助注册管理员」。
+//
+// 现改为：**公开注册只允许创建普通用户（user_type=0）**，无任何提权分支。
+// 管理员账号一律由超级管理员在后台显式分配。
+func RegisterWithTracksService(name, clazz, stuId, password, deviceId string, trackIDs []int) (map[string]interface{}, error) {
+	// [FIX-03] 公开注册的账号角色恒为普通用户（0 = 普通学生），不可由客户端参数提升。
+	const targetUserType int = 0
+	var targetAccountStatus int = 0 // 默认 0 = 正式学籍放行
 
-	// 🛡�?路径 A：特权管理员注册升级审查
-	if isAdminReg {
-		// 💡 本地开发调试专属后门特权旁路放�?		if backdoor == "XUANFU-MFA-TEST-99" || strings.HasPrefix(deviceId, "BACKDOOR-MFA") {
-			targetUserType = 2 // 晋升 2=管理�?		} else {
-			// 💯 彻底割裂白名单：管理员白名单校验已被彻底铲除，不再支持通过前端直接匿名注册管理员角�?			err := errors.New("安全校验失败：管理员注册白名单校验已被彻底根除，请联系超级管理员在后台分配或升级管理员权�?)
-			log.Printf("�?[注册防线拦截硬铁证] 原因: %v", err)
+	// 🛡️ 普通学生学号校验（管理员注册路径已随 FIX-03 一并移除）
+	if clazz == "体验账户" {
+		// 体验账户免检免审，直接以激活态(0)放行，供顺畅体验使用
+		targetAccountStatus = 0
+	} else {
+		// 限制 10 位数，开头必须是 19-25 的数字区间
+		if len(stuId) != 10 {
+			err := errors.New("安全阻断：学号长度非法，必须强制为 10 位数！")
+			log.Printf("❌ [注册防线拦截硬铁证] 原因: %v", err)
 			return nil, err
 		}
-	} else {
-		// 🛡�?路径 B：普通学生学号校�?		if clazz == "体验账户" {
-			// 体验账户免检免审，直接以激活�?0)放行，供顺畅体验使用
-			targetAccountStatus = 0
-		} else {
-			// 限制 10 位数，开头必须是 19-25 的数字区�?			if len(stuId) != 10 {
-				err := errors.New("安全阻断：学号长度非法，必须强制�?10 位数�?)
-				log.Printf("�?[注册防线拦截硬铁证] 原因: %v", err)
-				return nil, err
-			}
-			prefix := stuId[0:2]
-			if prefix < "19" || prefix > "25" {
-				err := errors.New("安全阻断：非本届合规在籍学号段，网络网关拒绝接入")
-				log.Printf("�?[注册防线拦截硬铁证] 原因: %v", err)
-				return nil, err
-			}
-			targetAccountStatus = 0
+		prefix := stuId[0:2]
+		if prefix < "19" || prefix > "25" {
+			err := errors.New("安全阻断：非本届合规在籍学号段，网络网关拒绝接入")
+			log.Printf("❌ [注册防线拦截硬铁证] 原因: %v", err)
+			return nil, err
 		}
+		targetAccountStatus = 0
 	}
 
 	hashedPwd, _ := hashPassword(password)
@@ -78,7 +79,7 @@ func RegisterWithTracksService(name, clazz, stuId, password, deviceId string, tr
 		"create_time":       time.Now(),
 	}
 
-	// 强行启动大事务：确保【用�?赛道】要么同时落库，要么同时滚回
+	// 强行启动大事务：确保【用户+赛道】要么同时落库，要么同时滚回
 	var finalUserID int64
 	err := global.DB.Transaction(func(tx *gorm.DB) error {
 		// 校验学号唯一
@@ -86,12 +87,12 @@ func RegisterWithTracksService(name, clazz, stuId, password, deviceId string, tr
 		tx.Table("user").Where("student_id = ?", stuId).Count(&count)
 		if count > 0 {
 			err := errors.New("学号重复冲突")
-			log.Printf("�?[注册防线拦截硬铁证] 原因: %v", err)
+			log.Printf("❌ [注册防线拦截硬铁证] 原因: %v", err)
 			return err
 		}
 
 		if err := tx.Table("user").Create(&newUserMap).Error; err != nil {
-			log.Printf("�?[注册防线拦截硬铁证] 原因: %v", err)
+			log.Printf("❌ [注册防线拦截硬铁证] 原因: %v", err)
 			return err
 		}
 
@@ -106,7 +107,7 @@ func RegisterWithTracksService(name, clazz, stuId, password, deviceId string, tr
 				"create_time": time.Now(),
 			}
 			if err := tx.Table("user_track").Create(&userTrack).Error; err != nil {
-				log.Printf("�?[注册防线拦截硬铁证] 原因: %v", err)
+				log.Printf("❌ [注册防线拦截硬铁证] 原因: %v", err)
 				return err
 			}
 		}
@@ -116,7 +117,7 @@ func RegisterWithTracksService(name, clazz, stuId, password, deviceId string, tr
 	})
 
 	if err != nil {
-		log.Printf("�?[注册防线拦截硬铁证] 原因: %v", err)
+		log.Printf("❌ [注册防线拦截硬铁证] 原因: %v", err)
 		return nil, err
 	}
 
@@ -128,11 +129,11 @@ func RegisterWithTracksService(name, clazz, stuId, password, deviceId string, tr
 	token, err := utils.GenerateToken(finalUserID, roleString)
 	if err != nil {
 		errForLog := fmt.Errorf("令牌签发失败: %v", err)
-		log.Printf("�?[注册防线拦截硬铁证] 原因: %v", errForLog)
+		log.Printf("❌ [注册防线拦截硬铁证] 原因: %v", errForLog)
 		return nil, errForLog
 	}
 
-	// 💯 终极修复：注册成功时同步写入设备登录态，防止进入系统时瞬间提�?401 登录失效
+	// 💯 终极修复：注册成功时同步写入设备登录态，防止进入系统时瞬间提示 401 登录失效
 	security.RecordDeviceLogin(finalUserID, deviceId, token)
 
 	return map[string]interface{}{
@@ -150,7 +151,8 @@ func LoginUser(name, clazz, password, deviceId string) (map[string]interface{}, 
 	// 🚀 1. 优先分流：反查专用管理账户表 admin_user
 	var admin models.AdminUser
 	isAdminLogin := false
-	if clazz == "" { // 只有在未传入班级（即 Web 后端管理员登录）时，才触发管理员验证分支�?		if err := global.DB.Where("username = ?", name).First(&admin).Error; err == nil {
+	if clazz == "" { // 只有在未传入班级（即 Web 后端管理员登录）时，才触发管理员验证分支！
+		if err := global.DB.Where("username = ?", name).First(&admin).Error; err == nil {
 			isAdminLogin = true
 		}
 	}
@@ -160,12 +162,12 @@ func LoginUser(name, clazz, password, deviceId string) (map[string]interface{}, 
 			return nil, errors.New("风控硬拦截：该管理账户已被超级管理员依法冻结封禁")
 		}
 		if !checkPasswordHash(password, admin.Password) {
-			return nil, errors.New("凭据比对失败，密码输入错�?)
+			return nil, errors.New("凭据比对失败，密码输入错误")
 		}
 
 		// 🚀 核心对齐：子管理员可以直接账密登录，绕过微信特征绑定拦截限制
 
-		// 动态定�?JWT 签发角色 (0=SUPERADMIN, 其他=ADMIN)
+		// 动态定夺 JWT 签发角色 (0=SUPERADMIN, 其他=ADMIN)
 		roleString := "ADMIN"
 		userTypeVal := 2
 		if admin.RoleLevel == 0 {
@@ -194,15 +196,16 @@ func LoginUser(name, clazz, password, deviceId string) (map[string]interface{}, 
 			"token":          token,
 			"role":           roleString,
 			"userId":         admin.ID,
-			"adminId":        admin.ID,       // 🚀 黄金兼容：完美对接前�?Login.vue 属性反查！
-			"nickname":       admin.RealName,  // 🚀 黄金兼容：完美对接前�?Login.vue 的姓名显示！
+			"adminId":        admin.ID,       // 🚀 黄金兼容：完美对接前端 Login.vue 属性反查！
+			"nickname":       admin.RealName,  // 🚀 黄金兼容：完美对接前端 Login.vue 的姓名显示！
 			"real_name":      admin.RealName,
 			"user_type":      userTypeVal,
 			"account_status": int(admin.Status),
 		}, nil
 	}
 
-	// 🚀 2. Fallback 回溯线：继续支持普通微�?学生账密登录反查 user 表（100%兼容原有学生逻辑�?	var user struct {
+	// 🚀 2. Fallback 回溯线：继续支持普通微信/学生账密登录反查 user 表（100%兼容原有学生逻辑）
+	var user struct {
 		ID            int64  `gorm:"column:id"`
 		RealName      string `gorm:"column:real_name"`
 		Password      string `gorm:"column:password"`
@@ -210,20 +213,24 @@ func LoginUser(name, clazz, password, deviceId string) (map[string]interface{}, 
 		AccountStatus int    `gorm:"column:account_status"`
 	}
 
-	// 💯 双向键自适应登录校验：允许用户输入【学号】或【真实姓名】登�?	if err := global.DB.Table("user").Where("real_name = ? OR student_id = ?", name, name).First(&user).Error; err != nil {
+	// 💯 双向键自适应登录校验：允许用户输入【学号】或【真实姓名】登录
+	if err := global.DB.Table("user").Where("real_name = ? OR student_id = ?", name, name).First(&user).Error; err != nil {
 		return nil, errors.New("用户账户不存在，请确认是否已完成注册选道")
 	}
 
-	// 联动设备最高物理风控封禁阻�?	if user.AccountStatus == 2 {
-		return nil, errors.New("风控硬拦截：由于严重代打卡作弊违规，当前硬件及微信会话已被大网全网锁死熔�?)
+	// 联动设备最高物理风控封禁阻断
+	if user.AccountStatus == 2 {
+		return nil, errors.New("风控硬拦截：由于严重代打卡作弊违规，当前硬件及微信会话已被大网全网锁死熔断")
 	}
 
 	if !checkPasswordHash(password, user.Password) {
-		return nil, errors.New("凭据比对失败，密码输入错�?)
+		return nil, errors.New("凭据比对失败，密码输入错误")
 	}
 
 	// 根据数据库真实的 user_type 定夺 JWT 签发角色
-	// user_type=9 �?大管理员 SUPERADMIN（拥有全局免检权限�?	// user_type=2 �?子管理员/干事 ADMIN（受 RBAC 权限矩阵约束�?	// 其他 �?普通用�?USER
+	// user_type=9 → 大管理员 SUPERADMIN（拥有全局免检权限）
+	// user_type=2 → 子管理员/干事 ADMIN（受 RBAC 权限矩阵约束）
+	// 其他 → 普通用户 USER
 	roleString := "USER"
 	if user.UserType == 9 {
 		roleString = "SUPERADMIN"
@@ -236,13 +243,15 @@ func LoginUser(name, clazz, password, deviceId string) (map[string]interface{}, 
 		return nil, fmt.Errorf("令牌生成失败: %v", err)
 	}
 
-	// 💯 终极修复：登录成功时调用 security.RecordDeviceLogin，将设备�?Token 状态绑定写�?Redis，防止被中间�?401 踢下�?	security.RecordDeviceLogin(user.ID, deviceId, token)
+	// 💯 终极修复：登录成功时调用 security.RecordDeviceLogin，将设备与 Token 状态绑定写入 Redis，防止被中间件 401 踢下线
+	security.RecordDeviceLogin(user.ID, deviceId, token)
 
-	// 清洗并同步当�?Token �?Redis 硬件防护罩（兼容旧的单值缓存键�?	ctx := context.Background()
+	// 清洗并同步当前 Token 到 Redis 硬件防护罩（兼容旧的单值缓存键）
+	ctx := context.Background()
 	userDeviceKey := fmt.Sprintf("user_device:%d:%s", user.ID, deviceId)
 	global.Redis.Set(ctx, userDeviceKey, token, 24*time.Hour)
 
-	// �?登录成功时大赦免：物理清除可能存在的 kick_user 强踢标记，防止二次登录遭遇秒退
+	// ⚡ 登录成功时大赦免：物理清除可能存在的 kick_user 强踢标记，防止二次登录遭遇秒退
 	kickKey := fmt.Sprintf("kick_user:%d", user.ID)
 	global.Redis.Del(ctx, kickKey)
 
@@ -281,7 +290,7 @@ func ToggleHardwareBlacklist(userID int64, targetStatus int) error {
 			if count == 0 {
 				blacklistMap := map[string]interface{}{
 					"device_id": user.CurrentDeviceID,
-					"reason":    "大管理员在控制台一键远程下发最高设备指纹熔断阻�?,
+					"reason":    "大管理员在控制台一键远程下发最高设备指纹熔断阻断",
 					"ban_time":  time.Now(),
 				}
 				if err := tx.Table("device_blacklist").Create(&blacklistMap).Error; err != nil {
@@ -306,7 +315,7 @@ func ApplyForgotPassword(name, clazz, stuId, deviceId string) (map[string]interf
 		ID int64 `gorm:"column:id"`
 	}
 	if err := global.DB.Table("user").Where("real_name = ? AND class_name = ? AND student_id = ?", name, clazz, stuId).First(&student).Error; err != nil {
-		return nil, errors.New("身份特征核验失败：班级、学号与姓名未匹配成�?)
+		return nil, errors.New("身份特征核验失败：班级、学号与姓名未匹配成功")
 	}
 
 	var isWhite bool
@@ -353,7 +362,8 @@ func ResetPassword(resetToken, newPassword string) error {
 }
 
 // =========================================================================
-// 5. 体验账户申请（沙盒流�?// =========================================================================
+// 5. 体验账户申请（沙盒流）
+// =========================================================================
 func ApplyExperience(name, password, deviceId string) error {
 	hashedPwd, _ := hashPassword(password)
 
@@ -364,7 +374,8 @@ func ApplyExperience(name, password, deviceId string) error {
 		"student_id":        "EXP-" + MathRandomString(6),
 		"password":          hashedPwd,
 		"user_type":         0,
-		"account_status":    0, // 0=直接激活放行�?		"current_device_id": deviceId,
+		"account_status":    0, // 0=直接激活放行态
+		"current_device_id": deviceId,
 		"create_time":       time.Now(),
 	}
 	return global.DB.Table("user").Create(&expUserMap).Error

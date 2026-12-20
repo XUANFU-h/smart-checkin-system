@@ -17,14 +17,18 @@ type CustomClaims struct {
 }
 
 // GenerateToken 生成标准的 JWT 令牌 (HS256)
+//
+// [FIX-02] 签名密钥只允许来自环境变量注入（global.Config.JWT.Secret 由 initialize.InitConfig
+// 从 JWT_SECRET 读取，缺失即拒绝启动）。此处删除硬编码兜底常量：
+// 历史实现中的 "smart_checkin_fallback_secret_2026_xuanfu" 是公开可知的密钥，
+// 任何人都能自签 role=SUPERADMIN 的令牌。
 func GenerateToken(userID int64, role string) (string, error) {
-	// 💡 防线 1：秘钥空值兜底，防止因为环境变量未读取到导致签名失败
 	secret := global.Config.JWT.Secret
 	if secret == "" {
-		secret = "smart_checkin_fallback_secret_2026_xuanfu"
+		return "", errors.New("JWT 签名密钥未配置，拒绝签发令牌")
 	}
 
-	// 💡 防线 2：过期时间 0 值兜底，彻底粉碎“上线即死亡”的 401 拦截
+	// 💡 防线 2：过期时间 0 值兜底，彻底粉碎"上线即死亡"的 401 拦截
 	expire := global.Config.JWT.Expire
 	if expire <= 0 {
 		expire = 720 // 如果读取配置失败，强行兜底 30 天有效期
@@ -45,11 +49,13 @@ func GenerateToken(userID int64, role string) (string, error) {
 }
 
 // ParseToken 解析并校验令牌 (顺手补齐工具函数，方便其他模块使用)
+//
+// [FIX-02] 删除硬编码密钥兜底：密钥缺失时直接判定为无效令牌（fail-closed）。
 func ParseToken(tokenStr string) (*CustomClaims, error) {
 	tokenStr = strings.TrimPrefix(tokenStr, "Bearer ")
 	secret := global.Config.JWT.Secret
 	if secret == "" {
-		secret = "smart_checkin_fallback_secret_2026_xuanfu"
+		return nil, errors.New("JWT 签名密钥未配置，令牌校验失败")
 	}
 
 	token, err := jwt.ParseWithClaims(tokenStr, &CustomClaims{}, func(token *jwt.Token) (interface{}, error) {

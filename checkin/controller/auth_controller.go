@@ -145,8 +145,6 @@ type UnifiedRegisterReq struct {
 	Password      string `json:"password" binding:"required"`
 	DeviceID      string `json:"device_id" binding:"required"`
 	TrackIDs      []int  `json:"track_ids" binding:"required"`
-	IsAdminReg    bool   `json:"is_admin_reg"`
-	Backdoor      string `json:"backdoor"`
 	CaptchaId     string `json:"captchaId" binding:"required"`     // 💯 补齐强效约束
 	CaptchaAnswer string `json:"captchaAnswer" binding:"required"` // 💯 补齐强效约束
 }
@@ -184,8 +182,6 @@ func RegisterWithTracks(c *gin.Context) {
 		req.Password,
 		req.DeviceID,
 		req.TrackIDs,
-		req.IsAdminReg,
-		req.Backdoor,
 	)
 
 	if err != nil {

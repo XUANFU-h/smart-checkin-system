@@ -514,8 +514,8 @@
                 const listLoading = ref(false);
                 const subAdmins = ref([]);
 
-                // 物理大钥匙全局暗号
-                const secureKey = "XUANFU-MFA-TEST-99";
+                // [FIX-01] Emergency key is injected at runtime (window.__SUPER_ADMIN_SECURE_KEY__), never hard-coded.
+                const secureKey = (typeof window !== "undefined" && window.__SUPER_ADMIN_SECURE_KEY__) || "";
 
                 // 新增弹窗表单状态
                 const createDialogVisible = ref(false);

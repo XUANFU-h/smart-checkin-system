@@ -641,7 +641,11 @@ func EmergencyCommanderCenter(c *gin.Context) {
 	}
 
 	// 🔒 全局防伪锁安全暗号审计
-	if req.SecureKey != "XUANFU-MFA-TEST-99" {
+		// [FIX-01] Emergency control key check. The historical implementation compared
+	// against a hard-coded literal, so anyone holding that value could call the
+	// privileged endpoint. The expected value now comes from SUPER_ADMIN_SECURE_KEY
+	// and the whole emergency channel stays disabled when it is not configured.
+	if !isEmergencySecureKeyValid(req.SecureKey) {
 		common.Error(c, "安全核对失败：全局安全防护锁暗号不正确！")
 		return
 	}

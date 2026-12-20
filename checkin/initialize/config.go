@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -35,7 +36,17 @@ func InitConfig() {
 	}
 	global.Config.Server.Port = serverPort
 
-	global.Config.JWT.Secret = getEnv("JWT_SECRET", "smart_checkin_super_secret_key_2026") // 💡 给予默认签名密钥防止为空闪退
+	// [FIX-02] JWT secret must be injected by JWT_SECRET env var; no built-in default.
+	// The historical fallback constant was publicly known, so anyone could self-sign
+	// a SUPERADMIN JWT. Missing/short secret now fails closed (process refuses to start).
+	jwtSecret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
+	if jwtSecret == "" {
+		log.Fatal("required config missing: JWT_SECRET is not set; refusing to start")
+	}
+	if len(jwtSecret) < 32 {
+		log.Fatal("JWT_SECRET is shorter than 32 bytes; refusing to start")
+	}
+	global.Config.JWT.Secret = jwtSecret
 	global.Config.JWT.Expire = 720
 
 	// ================= 💡 核心修复：智能拼装本地数据库 DSN 字符串 =================

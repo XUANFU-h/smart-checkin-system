@@ -12,28 +12,14 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// JWTAuthMiddleware 基础认证拦截器（完美兼容大管理员免密带外钥匙放行版）
+// JWTAuthMiddleware 基础认证拦截器
+//
+// [FIX-01] 已彻底移除「带外物理免检钥匙」认证绕过。
+// 历史实现允许请求方通过 ?secure_key= / X-Secure-Key 头携带硬编码测试密钥，
+// 直接跳过 Token 校验与黑名单检查并被授予 SUPERADMIN 身份。现已删除该路径。
+// [FIX-02] 不再使用任何硬编码签名密钥兜底；密钥缺失时一律拒绝请求（fail-closed）。
 func JWTAuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 💯 顶级特权分流：优先捕获前端 URL 中携带的大管理员专属物理免检钥匙
-		secureKey := c.DefaultQuery("secure_key", "")
-		if secureKey == "" {
-			// 如果 Query 中没有，尝试从 Post 表单或 JSON 载荷中抓取
-			secureKey = c.PostForm("secure_key")
-		}
-
-		// 🛡️ 物理防伪锁硬核熔断：只要钥匙对齐，不查 Token、不查黑名单，原地判定为 SUPERADMIN 顶级超管直接通车！
-		if secureKey == "XUANFU-MFA-TEST-99" {
-			c.Set("userId", int64(1))       // 强制植入物理大超管主键 ID
-			c.Set("userRole", "SUPERADMIN") // 注入顶级超管免检标签，全线击穿后续拦截器
-			c.Set("deviceId", "COMMANDER-MFA-GATEWAY")
-			c.Next()
-			return
-		}
-
-		// ------------------------------------------------------------
-		// 👇 以下为你原本的全部核心安全策略代码，100% 完好无损原样保留
-		// ------------------------------------------------------------
 		var tokenStr string
 
 		authHeader := c.GetHeader("Authorization")
@@ -51,8 +37,12 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 		}
 
 		secret := global.Config.JWT.Secret
+		// [FIX-02] 安全失败（fail-closed）：签名密钥缺失时不得回退到任何内置常量，
+		// 否则攻击者可用已知密钥自签任意角色（含 SUPERADMIN）的 JWT。
 		if secret == "" {
-			secret = "smart_checkin_fallback_secret_2026_xuanfu"
+			c.JSON(500, gin.H{"code": 500, "msg": "服务端签名密钥未配置，已拒绝一切鉴权请求"})
+			c.Abort()
+			return
 		}
 
 		// 使用经典的 HS256 方式解析 Token
@@ -127,20 +117,10 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 }
 
 // RequireSuperAdmin 仅允许大管理员（SUPERADMIN）访问的中间件
+//
+// [FIX-01] 已移除硬编码带外密钥绕过分支：角色判定只依据 JWT 中经签名验证的 claims。
 func RequireSuperAdmin() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 🌟 带外物理暗号顶级分流
-		secureKey := c.DefaultQuery("secure_key", "")
-		if secureKey == "" {
-			secureKey = c.GetHeader("X-Secure-Key")
-		}
-		if secureKey == "XUANFU-MFA-TEST-99" {
-			c.Set("userId", int64(1))
-			c.Set("userRole", "SUPERADMIN")
-			c.Next()
-			return
-		}
-
 		role, exists := c.Get("userRole")
 		if !exists || role != "SUPERADMIN" {
 			c.AbortWithStatusJSON(403, gin.H{
@@ -154,20 +134,10 @@ func RequireSuperAdmin() gin.HandlerFunc {
 }
 
 // RequireAdmin 至少需要子管理员（ADMIN 或 SUPERADMIN）权限
+//
+// [FIX-01] 已移除硬编码带外密钥绕过分支。
 func RequireAdmin() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 🌟 带外物理暗号顶级分流
-		secureKey := c.DefaultQuery("secure_key", "")
-		if secureKey == "" {
-			secureKey = c.GetHeader("X-Secure-Key")
-		}
-		if secureKey == "XUANFU-MFA-TEST-99" {
-			c.Set("userId", int64(1))
-			c.Set("userRole", "SUPERADMIN")
-			c.Next()
-			return
-		}
-
 		role, exists := c.Get("userRole")
 		if !exists {
 			c.AbortWithStatusJSON(403, gin.H{"code": 403, "msg": "权限不足"})
@@ -183,20 +153,10 @@ func RequireAdmin() gin.HandlerFunc {
 }
 
 // RequireAction 功能级细粒度权限守卫：大管理员免检，子管理员反查 sys_admin_action_perm
+//
+// [FIX-01] 已移除硬编码带外密钥绕过分支。
 func RequireAction(actionKey string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 🌟 带外物理暗号顶级分流
-		secureKey := c.DefaultQuery("secure_key", "")
-		if secureKey == "" {
-			secureKey = c.GetHeader("X-Secure-Key")
-		}
-		if secureKey == "XUANFU-MFA-TEST-99" {
-			c.Set("userId", int64(1))
-			c.Set("userRole", "SUPERADMIN")
-			c.Next()
-			return
-		}
-
 		role, _ := c.Get("userRole")
 		r, _ := role.(string)
 
